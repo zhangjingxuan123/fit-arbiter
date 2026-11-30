@@ -1044,7 +1044,7 @@ function judgeParams(exId){const base=JUDGE_DEF[exId]||{};const ov=(ACTIVE_PACK.
 function judgeTable(exId){/* 项目确认页（步骤3）展示的判据清单 */
   const j=judgeParams(exId);
   if(exId==='pullup')return [['下悬垂起始态','肘角 ≥ '+j.hangElbow+'°'],['上顶点','肘角 ≤ '+j.topElbow+'°'],['下颌过杠','手-下颌高差 < '+j.chin+'（代理判据）'],['摆动借力上限','髋部横向速度 ≤ '+j.swing+' /秒'],['单次最短时长','≥ '+j.minDur+' 秒'],['关键点置信度下限','≥ '+JUDGE_DEF.common.conf+'（低于自动降级辅助计数）']];
-  if(exId==='situp')return [['躺平回位（自适应）','3D 躯干角 ≥ min('+j.down+'°, 本场最大角-12°)，不受机位透视影响'],['起坐到位','3D 躯干角 ≤ '+j.up+'°'],['单次最短时长','≥ '+j.minDur+' 秒'],['手肘触膝','预留开关，默认关闭']];
+  if(exId==='situp')return [['躺平回位（自适应）','3D 躯干角 ≥ min('+j.down+'°, 本场最大角-25°)，下限 120°，不受机位透视影响'],['起坐到位','3D 躯干角 ≤ '+j.up+'°'],['单次最短时长','≥ '+j.minDur+' 秒'],['手肘触膝','预留开关，默认关闭']];
   if(exId==='pushup')return [['下潜深度','肘角 ≤ '+j.deep+'°'],['躯干直线','肩-髋-踝 ≥ '+j.straight+'°（不塌腰）'],['膝着地','判「降级动作」'],['单次最短时长','≥ '+j.minDur+' 秒']];
   return [['离地判定','双脚同时离地 ≥ '+j.airFrames+' 帧'],['单次最短腾空','≥ '+j.minAir+' 秒（低于视为踏步）'],['口径','训练计数：不判空摇、不判并脚、不折算分数']];
 }
@@ -1189,7 +1189,7 @@ class SitUpDet extends BaseDet{
     if(vis(lm,sh)<0.4||vis(lm,hip)<0.4||vis(lm,kn)<0.4)
       return this.out('待命',[['状态','肩/髋/膝未同时入镜']],0,null,'请从侧面拍摄，确保肩、髋、膝在画面内');
 const trunk=this.ema('t',angL(lm,sh,hip,kn),0.65);
-    /* 自适应回位线：取「本场已见最大角-18°」与 145° 中较小者（不低于 125°），不受机位透视影响 */
+    /* 自适应回位线：取「本场已见最大角-25°」与 145° 中较小者（不低于 120°），不受机位透视影响 */
     this.maxT=Math.max(this.maxT,trunk);
     const dnTh=this.maxT>0?Math.min(j.down,Math.max(120,this.maxT-25)):j.down;
     const denom=Math.max(1,dnTh-j.up);
@@ -1671,9 +1671,15 @@ function getPose(){
     const base=await pickTasksBase();
     const vision=await window.FilesetResolver.forVisionTasks(base);
     const model=await pickModelUrl();
-    /* 模型字节由页面自己取（走 Service Worker 缓存），离线时也能拿到 */
+    /* 模型字节：优先本地 IndexedDB 缓存（保证断网可用），没有就取一次并存起来 */
     let buf=null;
-    try{const r=await fetch(model);if(r.ok)buf=new Uint8Array(await r.arrayBuffer())}catch(e){}
+    try{const c=await IDB.get('kv','posemodel');if(c&&c.v)buf=c.v instanceof Uint8Array?c.v:new Uint8Array(c.v)}catch(e){}
+    if(!buf){
+      try{
+        const r=await fetch(model);
+        if(r.ok){const ab=await r.arrayBuffer();buf=new Uint8Array(ab);IDB.put('kv',{k:'posemodel',v:ab}).catch(()=>{})}
+      }catch(e){}
+    }
     const opts=(delegate)=>({
       baseOptions:buf?{modelAssetBuffer:buf,delegate}:{modelAssetPath:model,delegate},
       runningMode:'VIDEO',numPoses:1,
