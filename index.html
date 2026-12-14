@@ -15,6 +15,8 @@ window.TASKS_SCRIPTS=['vision_bundle.mjs','https://registry.npmmirror.com/@media
 window.TASKS_BASE=['./','https://registry.npmmirror.com/@mediapipe/tasks-vision/0.10.14/files/wasm/','https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm/'];
 /* 模型基址：本地放 pose_landmarker.task，其次 jsDelivr/GitHub Pages（自己仓库的永久免费源），最后 Google 官方 */
 window.MODEL_URLS=['pose_landmarker.task','https://cdn.jsdelivr.net/gh/zhangjingxuan123/fit-arbiter@main/pose_landmarker.task','https://zhangjingxuan123.github.io/fit-arbiter/pose_landmarker.task','https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task'];
+/* file:// 双击打开时浏览器禁止读取本地相对文件（CORS），直接跳过相对路径，走网络永久源 */
+window.__fileProto=(location.protocol==='file:');
 window.QRGEN_SCRIPTS=['qrcode.js','https://registry.npmmirror.com/qrcode-generator/1.4.4/files/qrcode.js','https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js'];
 window.JSQR_SCRIPTS=['jsQR.js','https://registry.npmmirror.com/jsqr/1.4.0/files/dist/jsQR.js','https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js'];
 window.NACL_SCRIPTS=['nacl-fast.min.js','https://registry.npmmirror.com/tweetnacl/1.0.3/files/nacl-fast.min.js','https://cdn.jsdelivr.net/npm/tweetnacl@1.0.3/nacl-fast.min.js'];
@@ -24,8 +26,10 @@ function __ld(i,list,flag){if(i>=list.length)return;var s=document.createElement
 (function(){
   const tryImport=async i=>{
     if(i>=window.TASKS_SCRIPTS.length)return;
+    const u=window.TASKS_SCRIPTS[i];
+    if(window.__fileProto&&!/^https?:/.test(u))return tryImport(i+1);
     try{
-      const m=await import(window.TASKS_SCRIPTS[i]);
+      const m=await import(u);
       window.PoseLandmarker=m.PoseLandmarker;
       window.FilesetResolver=m.FilesetResolver;
       __ldone('POSE_READY');
@@ -1584,13 +1588,13 @@ async function toRun(){
   S.det=new DETECTORS[S.ex]();
   S.dur=parseInt($('#durSel').value,10)||0;
   const video=$('#video');
-  if(S.mode==='file'){
+if(S.mode==='file'){
     const f=$('#fileIn').files[0];
     if(!f){toast('未选择视频','bad');S.phase='idle';return}
     if(video.srcObject)video.srcObject=null;
     if(!S.fileURL||S.fileName!==f.name){if(S.fileURL)URL.revokeObjectURL(S.fileURL);S.fileURL=URL.createObjectURL(f);S.fileName=f.name}
     video.src=S.fileURL;$('#stage').classList.remove('mirror');
-    try{await video.play()}catch(e){}
+    /* 模型就绪前不开始播放：短视频不能在模型下载期间被播完（否则计时不动、画面停住） */
   }
   S.running=true;S.phase='run';S.t0perf=performance.now();S.t0=Date.now();
   hideStageErr();
@@ -1599,7 +1603,21 @@ async function toRun(){
   $('#startBtn').classList.add('hidden');$('#stopBtn').classList.remove('hidden');
   $$('#exChips .ex-chip').forEach(b=>b.disabled=true);
   $('#modeSeg').style.pointerEvents='none';$('#durSel').disabled=true;$('#camFace').disabled=true;
-  await getPose();
+  /* 等模型真正就绪（含首次联网下载，带进度）；失败则明确报错并复位，不进入假死 */
+  if(!poseInst){const el=$('#stateTxt');if(el)el.textContent='识别模型加载中…';toast('正在准备识别模型（首次联网加载约 10~30 秒，之后秒开）','ok')}
+  let poseOK=false;
+  try{poseOK=!!(await getPose())}catch(e){}
+  if(!poseOK){
+    finishSession(false);
+    showStageErr('识别模型加载失败：请检查网络后重试；完全离线请用「启动-8123服务.bat」打开 http://127.0.0.1:8123（模型随包自带）');
+    return;
+  }
+  if(S.mode==='file'){
+    try{video.currentTime=0}catch(e){}
+    try{await video.play()}catch(e){toast('该视频无法播放，请换 MP4(H.264) 或 MP4/WebM 格式','bad')}
+    /* 计时从真正开始播算起，不把模型加载时间计入 */
+    S.t0perf=performance.now();S.t0=Date.now();
+  }
   if(S.mode==='cam'){
     /* 开始前 3 秒倒数：请准备 3-2-1-开始，倒计时期间不计时不计数 */
     await runCountdown(ex);
@@ -1644,17 +1662,21 @@ let lastVideoTime=-1;
 async function pickTasksBase(){
   if(window.__tasksBase)return window.__tasksBase;
   for(const b of window.TASKS_BASE){
+    if(window.__fileProto&&!/^https?:/.test(b))continue;
     try{
-      const probe=b.endsWith('/')?b+'vision_wasm_internal.js':b+'vision_wasm_internal.js';
+      /* FilesetResolver 会在基址后自己补 "/文件名"，基址必须去掉尾部斜杠，否则拼出 wasm//... 404 */
+      const base=/\/+$/.test(b)?b.replace(/\/+$/,''):b;
+      const probe=base+'/vision_wasm_internal.js';
       const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),6000);
       const r=await fetch(probe,{method:'HEAD',signal:ctl.signal});clearTimeout(to);
-      if(r.ok){window.__tasksBase=b;return b}
+      if(r.ok){window.__tasksBase=base;return base}
     }catch(e){}
   }
-  window.__tasksBase=window.TASKS_BASE[0];return window.__tasksBase;
+  const fb=window.TASKS_BASE[0];window.__tasksBase=fb.replace(/\/+$/,'');return window.__tasksBase;
 }
 async function pickModelUrl(){
   for(const u of window.MODEL_URLS){
+    if(!u.startsWith('http')&&window.__fileProto)continue;
     if(u.startsWith('http')){
       try{const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),6000);
         const r=await fetch(u,{method:'HEAD',signal:ctl.signal});clearTimeout(to);if(r.ok)return u}catch(e){}
@@ -1677,7 +1699,23 @@ function getPose(){
     if(!buf){
       try{
         const r=await fetch(model);
-        if(r.ok){const ab=await r.arrayBuffer();buf=new Uint8Array(ab);IDB.put('kv',{k:'posemodel',v:ab}).catch(()=>{})}
+        if(r.ok){
+          const len=+(r.headers.get('Content-Length')||0);
+          if(r.body&&r.body.getReader&&len>200000){
+            /* 流式下载并显示进度：首次联网加载约 9.4MB，避免界面“假死” */
+            const rd=r.body.getReader(),chunks=[];let got=0;
+            for(;;){
+              const st=await rd.read();if(st.done)break;
+              chunks.push(st.value);got+=st.value.length;
+              const el=$('#stateTxt');
+              if(el)el.textContent='识别模型加载中 '+Math.min(99,Math.round(got/len*100))+'%';
+            }
+            buf=new Uint8Array(got);let o=0;for(const c of chunks){buf.set(c,o);o+=c.length}
+            IDB.put('kv',{k:'posemodel',v:buf.buffer}).catch(()=>{});
+          }else{
+            const ab=await r.arrayBuffer();buf=new Uint8Array(ab);IDB.put('kv',{k:'posemodel',v:ab}).catch(()=>{});
+          }
+        }
       }catch(e){}
     }
     const opts=(delegate)=>({
@@ -2861,6 +2899,19 @@ function detPushupValid(){
 
 
 
+</script>
+<script>
+/* file:// 双击打开提示条：说明联网限制与完全离线的正确打开方式 */
+(function(){
+  if(location.protocol!=='file:')return;
+  var bar=document.createElement('div');
+  bar.id='fileTipBar';
+  bar.style.cssText='position:fixed;left:0;right:0;bottom:0;z-index:99998;background:#FFF8E6;border-top:1px solid #EFD9A8;color:#7A5C2E;font-size:13px;line-height:1.5;padding:8px 44px 8px 14px';
+  bar.innerHTML='当前是<b>双击本地文件</b>打开：判定可用，但首次需联网加载识别模型（约 10~30 秒，之后秒开）。<b>完全离线 / 秒开</b>请用「启动-8123服务.bat」打开 http://127.0.0.1:8123/体测仲裁教练.html'
+    +'<button style="position:absolute;right:10px;top:7px;border:0;background:transparent;color:#7A5C2E;font-size:18px;line-height:1;cursor:pointer" aria-label="关闭">×</button>';
+  bar.querySelector('button').onclick=function(){bar.remove()};
+  document.body.appendChild(bar);
+})();
 </script>
 </body>
 </html>
